@@ -195,6 +195,8 @@ const App = () => {
         autoPlay
         playsInline
       />
+      {/* keeps the menu bar on screen in full screen on Windows: see index.css */}
+      <div className="keep-page-in-fullscreen" aria-hidden="true" />
 
       <VirtualKeyboard isBigScreen={isBigScreen} />
       <PasteProgressPill />

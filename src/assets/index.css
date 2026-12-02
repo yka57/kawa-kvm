@@ -13,3 +13,39 @@ body {
   margin: 0;
   background: #000;
 }
+
+/*
+ * Chrome and Edge on Windows, full screen: when the video is centred with
+ * black bars and nothing of the page lies over the picture, the browser shows
+ * the video alone and stops showing the rest of the page. The menu bar and
+ * whatever else sits in the bars are then missing, although they still take
+ * clicks. Controls over the picture are what the browser keeps the page for,
+ * so one nearly transparent point over the middle of the picture is enough
+ * (4 px: still a pixel at 25 % page zoom).
+ * Only in full screen: the browser does this in no other state. The point is
+ * in the middle of the screen because the browser only does it to a video
+ * that is centred there.
+ */
+.keep-page-in-fullscreen {
+  display: none;
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  z-index: 1;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  /* 2/255: not transparent to the browser, not visible to the eye */
+  background: rgb(0 0 0 / 0.008);
+  pointer-events: none;
+}
+
+:fullscreen .keep-page-in-fullscreen {
+  display: block;
+}
+
+@media (display-mode: fullscreen) {
+  .keep-page-in-fullscreen {
+    display: block;
+  }
+}
