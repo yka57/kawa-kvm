@@ -44,6 +44,23 @@ export function queueMayContinue(run: FinishedRun): boolean {
   return (run.reason === undefined || run.reason === 'completed') && run.stopRequested !== true;
 }
 
+/**
+ * Whether a pointerdown takes the keyboard away from the dictation bar: one
+ * outside the app's own UI, while the bar's own field has the focus. Only
+ * that field: any other focused element of the own UI stays as it is.
+ * Measured with the bar shown: a Select of the settings dialog keeps the focus
+ * in its input while its list (rendered outside the dialog) is open; blurred
+ * on pointerdown, the list closed before a touch could pick an option (a
+ * touch sends mousedown and click only when the finger lifts).
+ */
+export function pointerDownLeavesBar(
+  insideOwnUi: boolean,
+  active: unknown,
+  field: unknown
+): boolean {
+  return !insideOwnUi && field != null && active === field;
+}
+
 export type ClipboardFailure = 'noFocus' | 'permDenied' | 'empty';
 
 /**

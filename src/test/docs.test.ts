@@ -1,9 +1,11 @@
 import * as prettier from 'prettier';
 import { describe, expect, it } from 'vitest';
 
-import { KeycodeMap } from '@/libs/keyboard/keymap';
+import { PILL_ETA_THRESHOLD_MS } from '@/components/menu/keyboard/paste/decide';
+import { KeycodeMap, ModifierBits } from '@/libs/keyboard/keymap';
+import { LIVE_FRESH_AFTER_MS } from '@/libs/keyboard/live-input';
 import { planPacing, planPaste } from '@/libs/paste/plan';
-import { PASTE_HARD_LIMIT } from '@/libs/paste/text-to-keys';
+import { IME_SETTLE_MS, PASTE_HARD_LIMIT } from '@/libs/paste/text-to-keys';
 import { estimateProgramMs, PACING, type SpeedPreset } from '@/libs/paste/typing-engine';
 import { IME_CODE_COMMIT, IME_CODE_MIN_STROKE_MS } from '@/libs/paste/unicode-entry';
 
@@ -106,6 +108,31 @@ describe('fork docs', () => {
     expect(testingJa).toContain(logged(IME_CODE_COMMIT.key, IME_CODE_COMMIT.mod));
     // §7: the assumption that only the real hardware can confirm
     expect(testingJa).toMatch(/^\| A11\s+\|.*6-22〜6-28/m);
+  });
+
+  it('typing from a phone: the READMEs quote the constants, name what was not measured, and the checklist has its rows', () => {
+    // the numbers in the text are the ones the code uses
+    expect(readme).toContain(`within ${LIVE_FRESH_AFTER_MS / 1000} seconds`);
+    expect(readme).toContain(`the ${IME_SETTLE_MS} ms pause after the IME-off key`);
+    expect(readme).toContain(
+      `longer than ${PILL_ETA_THRESHOLD_MS / 1000} s shows the progress pill`
+    );
+    expect(readmeJa).toContain(`前のテキストから ${LIVE_FRESH_AFTER_MS / 1000} 秒以内`);
+    expect(readmeJa).toContain(`IME オフキーのあとの ${IME_SETTLE_MS} ms の待ち`);
+    expect(readmeJa).toContain(`${PILL_ETA_THRESHOLD_MS / 1000} 秒より長くかかるテキスト`);
+    // the measurement was made with injected characters, not with a phone
+    expect(readme).toContain("**Not measured:** a phone, and Microsoft's client itself.");
+    expect(readmeJa).toContain('スマホの実機と、Microsoft のアプリそのものでは確かめていません。');
+    expect(testingJa).toContain('スマホの実機は、ここで初めて確かめます。');
+    for (const id of ['6b-1', '6b-2', '6b-3', '6b-4', '6b-5', '6b-6', '6b-7', '6b-8']) {
+      expect(testingJa).toMatch(new RegExp(`^\\| ${id}\\s+\\|`, 'm'));
+    }
+    // the reports the checklist tells the tester to look for
+    const row = (id: string) => testingJa.split('\n').find((line) => line.startsWith(`| ${id} `));
+    expect(row('6b-1')).toContain(logged(KeycodeMap.Lang2));
+    expect(row('6b-1')).toContain(logged(KeycodeMap.KeyH, ModifierBits.LeftShift));
+    expect(row('6b-6')).toContain(logged(KeycodeMap.KeyA, ModifierBits.LeftCtrl));
+    expect(row('6b-6')).toContain(logged(KeycodeMap.KeyC, ModifierBits.LeftCtrl));
   });
 
   it('TESTING.ja.md: the stop and tab rows of IME code input say what to do and what must not appear', () => {

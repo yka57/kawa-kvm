@@ -16,7 +16,7 @@ import {
 } from '@/libs/paste/bridge';
 import { CAPS_LOCK_TIMEOUT_MS } from '@/libs/paste/caps-lock';
 import { getTable } from '@/libs/paste/layouts';
-import { PASTE_HARD_LIMIT, PASTE_SOFT_LIMIT } from '@/libs/paste/text-to-keys';
+import { IME_SETTLE_MS, PASTE_HARD_LIMIT, PASTE_SOFT_LIMIT } from '@/libs/paste/text-to-keys';
 import type { TargetLayout } from '@/libs/paste/types';
 import {
   estimateProgramMs,
@@ -1230,6 +1230,221 @@ describe('PasteController: methods, bridge and Caps Lock (spec v2)', () => {
     await settle(off);
     expect(off.sink.reports).toEqual(plain);
     expect(off.getLockState).not.toHaveBeenCalled();
+  });
+});
+
+describe('PasteController.typeLive (characters the host sends without a key)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const presses = (h: ReturnType<typeof makeHarness>) =>
+    h.sink.reports.filter((report) => report[2] !== 0);
+
+  it('types the text like a paste and resolves once it is on the target', async () => {
+    const h = makeHarness();
+    const outcome = h.controller.typeLive('ab', true);
+    await settle(h);
+    await expect(outcome).resolves.toBe('typed');
+    expect(h.sink.reports).toEqual([
+      ZERO,
+      press(KeycodeMap.KeyA),
+      ZERO,
+      press(KeycodeMap.KeyB),
+      ZERO,
+      ZERO
+    ]);
+    expect(h.readClipboard).not.toHaveBeenCalled();
+    expect(h.run()).toMatchObject({ status: 'done', reason: 'completed', method: 'direct' });
+    expect(h.lock.isLocked()).toBe(false);
+  });
+
+  it('host keydowns do not stop it; a click does, and the outcome says so', async () => {
+    const h = makeHarness();
+    const typed = h.controller.typeLive('ab', true);
+    await flushMicrotasks();
+    // the lock is held as 'live': the mouse components keep sending moves (they stop for 'paste')
+    expect(h.lock.owner).toBe('live');
+    keydown(h.target, 'KeyQ');
+    keydown(h.target, '');
+    h.lock.interrupt('keydown');
+    await settle(h);
+    await expect(typed).resolves.toBe('typed');
+    expect(presses(h)).toEqual([press(KeycodeMap.KeyA), press(KeycodeMap.KeyB)]);
+
+    const stopped = h.controller.typeLive('abcdef', true);
+    await flushMicrotasks();
+    await h.clock.advanceAsync(50);
+    h.target.dispatchEvent(new Event('pointerdown'));
+    await settle(h);
+    await expect(stopped).resolves.toBe('stopped');
+    expect(h.run()).toMatchObject({ status: 'done', reason: 'mouse-interrupt' });
+  });
+
+  it('never uses the browser bridge: on a Windows target with the automatic method the characters without a key are skipped and a notice says how to enable them', async () => {
+    const h = makeHarness({ targetOs: 'windows' });
+    const outcome = h.controller.typeLive('aあb', true);
+    await settle(h);
+    await expect(outcome).resolves.toBe('typed');
+    expect(presses(h)).toEqual([
+      press(KeycodeMap.Lang2),
+      press(KeycodeMap.KeyA),
+      press(KeycodeMap.KeyB)
+    ]);
+    expect(h.notices.map((n) => n.notice)).toEqual(['liveNeedsMethod']);
+    expect(h.bridgeConfirms).toEqual([]);
+    expect(h.browser.loads).toEqual([]);
+    expect(h.run()).toMatchObject({
+      status: 'done',
+      reason: 'completed',
+      method: 'direct',
+      skipped: [{ char: 'あ', count: 1 }]
+    });
+
+    // nothing but such characters: the notice, nothing on the wire, and it does not count as typed
+    const none = makeHarness({ targetOs: 'windows' });
+    await expect(none.controller.typeLive('日本語', true)).resolves.toBe('nothing');
+    expect(none.notices.map((n) => n.notice)).toEqual(['liveNeedsMethod']);
+    expect(none.sink.reports).toEqual([]);
+    expect(none.run()).toEqual(IDLE_PASTE_RUN);
+  });
+
+  it('nothing typeable with the method "skip": the paste notice, resolved as nothing', async () => {
+    const h = makeHarness({ settings: { unicodeMethod: 'skip' } });
+    await expect(h.controller.typeLive('日本語', true)).resolves.toBe('nothing');
+    expect(h.notices.map((n) => n.notice)).toEqual(['nothingTypeable']);
+    expect(h.sink.reports).toEqual([]);
+  });
+
+  it('IME code input: Japanese arrives as LANG2, LANG1, the code, F5, the commit, LANG2', async () => {
+    const h = makeHarness({ targetOs: 'windows', settings: { unicodeMethod: 'ime-code' } });
+    const outcome = h.controller.typeLive('あ', true);
+    await settle(h);
+    await expect(outcome).resolves.toBe('typed');
+    expect(presses(h)).toEqual([
+      press(KeycodeMap.Lang2),
+      press(KeycodeMap.Lang1),
+      press(KeycodeMap.Digit3),
+      press(KeycodeMap.Digit0),
+      press(KeycodeMap.Digit4),
+      press(KeycodeMap.Digit2),
+      press(KeycodeMap.F5),
+      press(IME_CODE_COMMIT.key, IME_CODE_COMMIT.mod),
+      press(KeycodeMap.Lang2)
+    ]);
+    expect(h.notices).toEqual([]);
+    expect(h.run()).toMatchObject({ status: 'done', reason: 'completed', method: 'unicode' });
+  });
+
+  /** When each press report went out, relative to the first one. */
+  async function pressTimes(text: string, fresh: boolean, settings: Record<string, unknown>) {
+    const h = makeHarness({ targetOs: 'windows', settings });
+    const times: number[] = [];
+    const send = h.sink.send;
+    h.sink.send = (report) => {
+      if (report[2] !== 0) times.push(h.clock.now());
+      return send(report);
+    };
+    const outcome = h.controller.typeLive(text, fresh);
+    await settle(h);
+    await expect(outcome).resolves.toBe('typed');
+    return times.map((time) => time - times[0]);
+  }
+
+  it('a text that follows another closely skips the pause after the IME pre-key, a fresh one keeps it', async () => {
+    // LANG2, then the character: hold 20 ms + gap 20 ms, plus the settle time when fresh
+    expect(await pressTimes('a', true, {})).toEqual([0, 40 + IME_SETTLE_MS]);
+    expect(await pressTimes('a', false, {})).toEqual([0, 40]);
+    // IME code input: the direct plan of an ASCII text starts with LANG2 as well
+    expect(await pressTimes('a', false, { unicodeMethod: 'ime-code' })).toEqual([0, 40]);
+    // a text entered by its codes keeps the pause: LANG1 right after LANG2 was not measured
+    expect((await pressTimes('あ', false, { unicodeMethod: 'ime-code' }))[1]).toBe(
+      40 + IME_SETTLE_MS
+    );
+  });
+
+  it('asks for the Caps Lock state only for a fresh text, and turns it off first', async () => {
+    const fresh = makeHarness({ lockStates: [CAPS_ON, CAPS_OFF] });
+    const outcome = fresh.controller.typeLive('a', true);
+    await settle(fresh);
+    await expect(outcome).resolves.toBe('typed');
+    expect(presses(fresh)).toEqual([press(KeycodeMap.CapsLock), press(KeycodeMap.KeyA)]);
+
+    const following = makeHarness({ lockStates: [CAPS_ON, CAPS_OFF] });
+    const next = following.controller.typeLive('a', false);
+    await settle(following);
+    await expect(next).resolves.toBe('typed');
+    expect(following.getLockState).not.toHaveBeenCalled();
+    expect(presses(following)).toEqual([press(KeycodeMap.KeyA)]);
+  });
+
+  it('without a serial connection the text is dropped quietly', async () => {
+    const h = makeHarness({ serial: 'disconnected' });
+    await expect(h.controller.typeLive('abc', true)).resolves.toBe('nothing');
+    expect(h.sink.reports).toEqual([]);
+    expect(h.notices).toEqual([]);
+  });
+
+  it('asks nothing, whatever the length', async () => {
+    const h = makeHarness({ settings: { speed: 'fast' } });
+    const text = 'a'.repeat(PASTE_SOFT_LIMIT + 1);
+    const outcome = h.controller.typeLive(text, true);
+    await flushMicrotasks();
+    await h.clock.advanceAsync((PASTE_SOFT_LIMIT + 1) * 20 + 100);
+    await expect(outcome).resolves.toBe('typed');
+    expect(h.confirms).toEqual([]);
+    expect(presses(h)).toHaveLength(PASTE_SOFT_LIMIT + 1);
+  });
+
+  it('gives way to a paste: stopped while one runs, and a paste trigger stops the live text', async () => {
+    const h = makeHarness({ clipboard: 'abcdefgh' });
+    await expect(h.controller.startFromRow()).resolves.toBe('started');
+    await flushMicrotasks();
+    expect(h.lock.owner).toBe('paste');
+    const before = h.sink.reports.length;
+    await expect(h.controller.typeLive('x', true)).resolves.toBe('stopped');
+    expect(h.sink.reports.length).toBe(before);
+    await settle(h);
+    expect(h.run()).toMatchObject({ status: 'done', reason: 'completed' });
+
+    // the other way round: the hotkey pressed during a live text is a cancel, like during a paste
+    const live = h.controller.typeLive('abcdefgh', true);
+    await flushMicrotasks();
+    await h.clock.advanceAsync(50);
+    await expect(h.controller.startFromHotkey()).resolves.toBe('cancelled');
+    await settle(h);
+    await expect(live).resolves.toBe('stopped');
+    expect(h.run()).toMatchObject({ status: 'done', reason: 'cancelled' });
+  });
+
+  it('a Cancel during the last character lets the text finish but counts as stopped', async () => {
+    const h = makeHarness({ targetOs: 'windows', settings: { unicodeMethod: 'ime-code' } });
+    const outcome = h.controller.typeLive('あ', true);
+    await flushMicrotasks();
+    // inside the code of the only character (after LANG2 and its settle, LANG1, a digit)
+    await h.clock.advanceAsync(40 + IME_SETTLE_MS + 40 + 30);
+    h.controller.cancel();
+    await settle(h);
+    await expect(outcome).resolves.toBe('stopped');
+    expect(h.run()).toMatchObject({ status: 'done', reason: 'completed', stopRequested: true });
+    expect(queueMayContinue(h.run())).toBe(false);
+  });
+
+  it('a failure inside is logged and resolves as stopped', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const h = makeHarness();
+    h.store.set(pasteSettingsAtom, {
+      get speed(): never {
+        throw new Error('broken settings');
+      }
+    } as unknown as Record<string, unknown>);
+    await expect(h.controller.typeLive('a', true)).resolves.toBe('stopped');
+    expect(error).toHaveBeenCalled();
+    // and the controller is usable again
+    h.store.set(pasteSettingsAtom, null);
+    const outcome = h.controller.typeLive('a', true);
+    await settle(h);
+    await expect(outcome).resolves.toBe('typed');
   });
 });
 

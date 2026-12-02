@@ -4,7 +4,12 @@
  * input, and a physical non-modifier keydown calls `interrupt()` so the owner
  * (the typing engine) can stop. Pure: no DOM, no timers.
  */
-export type HidOwner = 'paste';
+/**
+ * 'paste': a paste run (the browser bridge included). 'live': text the host
+ * delivered as characters, typed on arrival (libs/keyboard/live-input); the
+ * pointer keeps moving meanwhile.
+ */
+export type HidOwner = 'paste' | 'live';
 export type HidInterruptReason = 'keydown' | 'serial-error';
 export type HidChangeListener = (owner: HidOwner | null) => void;
 export type HidInterruptHandler = (reason: HidInterruptReason) => void;

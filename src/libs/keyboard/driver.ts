@@ -73,6 +73,14 @@ export class KeyboardDriver {
     this.dispatch({ type: 'release-all' });
   }
 
+  /**
+   * Release every non-modifier key; modifiers stay down. Their later keyups
+   * find nothing to release.
+   */
+  releaseKeys(): void {
+    this.dispatch({ type: 'release-keys' });
+  }
+
   /** Key test: the state machine and traces keep running, nothing is sent. */
   setDryRun(on: boolean): void {
     if (on === this.dryRun) return;

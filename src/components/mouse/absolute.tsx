@@ -283,7 +283,7 @@ export const Absolute = () => {
   // is sent after any move queued before it (override 3). While a paste run
   // holds the HID lock, moves and wheel are dropped (spec v2 §14.7).
   function handleMouseEvent(event: MouseAbsoluteEvent): void {
-    if (dropWhileHidLocked(event, hidLock.isLocked())) {
+    if (dropWhileHidLocked(event, hidLock.owner === 'paste')) {
       // keep tracking the pointer without sending it: a click that stops the
       // run (or the first one after it) must land where the user sees it
       if (event.type === 'move') lastPosRef.current = { x: event.x, y: event.y };

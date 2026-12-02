@@ -29,7 +29,14 @@ export type HostKeyEvent =
     }
   | { type: 'keyup'; code: string; timeStamp: number; mods: HostMods }
   | { type: 'timer'; code: string; timeStamp: number }
-  | { type: 'release-all' };
+  | { type: 'release-all' }
+  /**
+   * Every non-modifier key is released, the modifiers stay as they are. Sent
+   * before a text is typed for the host (live input): the typing engine takes
+   * the wire and releases everything there, and a key still held on the host
+   * must not be pressed a second time when the driver gets the wire back.
+   */
+  | { type: 'release-keys' };
 
 export type HidAction =
   | { type: 'press'; code: string }
@@ -558,6 +565,9 @@ export function translateKeyEvent(
       break;
     case 'timer':
       onTimer(state, ev, b);
+      break;
+    case 'release-keys':
+      sweep(state, b);
       break;
   }
   reconcile(state, b);

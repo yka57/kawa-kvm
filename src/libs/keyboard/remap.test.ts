@@ -290,6 +290,58 @@ describe('upstream parity (remap off)', () => {
   });
 });
 
+describe('release-keys (sent before a text is typed for the host)', () => {
+  const RELEASE_KEYS: HostKeyEvent = { type: 'release-keys' };
+
+  it('releases every non-modifier key and keeps the modifiers; the later keyups find nothing', () => {
+    for (const hostOS of ['macOS', 'Windows'] as const) {
+      const s = new Session(hostOS, OFF);
+      s.runAll([
+        down('ShiftLeft', { shift: true }, 0),
+        down('KeyA', { shift: true }, 1),
+        down('Backspace', { shift: true }, 2)
+      ]);
+      expect(s.run(RELEASE_KEYS)).toEqual(['-KeyA', '-Backspace']);
+      expect(s.state.wireMods.has('ShiftLeft')).toBe(true);
+      // a second one has nothing left to do
+      expect(s.run(RELEASE_KEYS)).toEqual([]);
+      expect(s.run(up('Backspace', { shift: true }, 10))).toEqual([]);
+      expect(s.run(up('KeyA', { shift: true }, 11))).toEqual([]);
+      expect(s.run(up('ShiftLeft', {}, 12))).toEqual(['-ShiftLeft']);
+      expect(s.state.keys.size).toBe(0);
+    }
+  });
+
+  it('a key still held on the host comes back with its next autorepeat', () => {
+    const s = new Session('Windows', OFF);
+    s.run(down('Backspace', {}, 0));
+    expect(s.run(RELEASE_KEYS)).toEqual(['-Backspace']);
+    expect(s.run(down('Backspace', {}, 500, true))).toEqual(['+Backspace']);
+    expect(s.run(up('Backspace', {}, 600))).toEqual(['-Backspace']);
+  });
+
+  it('a tap under ⌘ is released and its timer cancelled; the timer event that still fires does nothing', () => {
+    const s = new Session('macOS', ON);
+    s.run(down('MetaLeft', { meta: true }, 0));
+    expect(s.run(down('KeyC', { meta: true }, 10))).toEqual(['+KeyC', '~KeyC@50']);
+    expect(s.run(RELEASE_KEYS)).toEqual(['-KeyC', 'xKeyC']);
+    expect(s.run(timer('KeyC', 60))).toEqual([]);
+    expect(s.run(up('MetaLeft', {}, 500))).toEqual(['-ControlLeft']);
+    expect(s.state.keys.size).toBe(0);
+  });
+
+  it('is traced like a key event', () => {
+    const s = new Session('Windows', OFF);
+    s.run(down('KeyA', {}, 0));
+    const actions = s.raw(RELEASE_KEYS);
+    expect(actions[actions.length - 1]).toEqual({
+      type: 'trace',
+      ev: RELEASE_KEYS,
+      sent: ['-KeyA']
+    });
+  });
+});
+
 describe('active: taps under ⌘', () => {
   it('⌘C, timer path: one Ctrl+C, nothing held', () => {
     const s = new Session('macOS', ON);

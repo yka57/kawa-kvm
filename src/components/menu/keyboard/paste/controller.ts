@@ -25,7 +25,7 @@ import {
   resolveUnicodeMethod
 } from '@/libs/paste/settings';
 import { PASTE_HARD_LIMIT } from '@/libs/paste/text-to-keys';
-import type { SkippedChar, TargetLayout } from '@/libs/paste/types';
+import type { KeyStroke, SkippedChar, TargetLayout } from '@/libs/paste/types';
 import {
   estimateProgramMs,
   TypingEngine,
@@ -92,7 +92,13 @@ export interface PasteSettingsModalState {
 export const pasteSettingsModalAtom = atom<PasteSettingsModalState>({ open: false });
 
 export type PasteNotice =
-  'notConnected' | 'noFocus' | 'empty' | 'nothingTypeable' | 'truncated' | 'noVideo';
+  | 'notConnected'
+  | 'noFocus'
+  | 'empty'
+  | 'nothingTypeable'
+  | 'truncated'
+  | 'noVideo'
+  | 'liveNeedsMethod';
 
 /** Implemented by the mounted React side (toasts, the large-paste confirm, the bridge intro). */
 export interface PasteUi {
@@ -131,6 +137,23 @@ export type StartOutcome =
   | 'nothing'
   | 'declined'
   | 'noVideo';
+
+/** How a text typed live ended: see LiveTextOutcome in libs/keyboard/live-input. */
+export type LiveOutcome = 'typed' | 'nothing' | 'stopped';
+
+/**
+ * The strokes without the settle pause of a leading IME pre-key. Measured
+ * (Windows 11, Microsoft IME): with the IME off already, a key 40 ms after
+ * LANG2 arrived in every run; with the IME on, the first key was lost in 1 of
+ * 15. So the pause is only dropped when the text before left the IME off.
+ */
+function withoutPreSettle(strokes: KeyStroke[]): KeyStroke[] {
+  const first = strokes[0];
+  if (first?.tag !== 'ime-pre' || first.afterMs === undefined) return strokes;
+  const pre: KeyStroke = { ...first };
+  delete pre.afterMs;
+  return [pre, ...strokes.slice(1)];
+}
 
 /** The ETA a dialog shows, in whole seconds. */
 function etaSeconds(steps: readonly ProgramStep[], pacing: Pacing): number {
@@ -173,6 +196,91 @@ export class PasteController {
   /** Manual fallback: the text box of the settings modal. */
   startFromText(text: string): Promise<StartOutcome> {
     return this.guarded(this.start(text));
+  }
+
+  /**
+   * Types text the host delivered as characters without a key (the on-screen
+   * keyboard of a phone behind a remote desktop client): a paste of that text
+   * with the paste settings, except that
+   * - nothing is asked and nothing is read from the clipboard;
+   * - the browser bridge is never used (it opens a window on the target):
+   *   characters that would need it are skipped and a notice says how to
+   *   enable them;
+   * - host keys do not stop the run: the caller queues them behind it; the
+   *   HID lock is held as 'live', so the pointer keeps moving;
+   * - a text that follows another closely (`fresh` false) skips the Caps Lock
+   *   query, and a text the layout types by itself skips the pause after the
+   *   IME pre-key as well.
+   * Resolves 'typed' when the text is on the target, 'nothing' when nothing
+   * was sent for it (no character of it can be typed, no serial connection)
+   * and 'stopped' when the run stopped early or could not start. Never
+   * rejects.
+   */
+  async typeLive(text: string, fresh: boolean): Promise<LiveOutcome> {
+    try {
+      return await this.runLive(text, fresh);
+    } catch (error) {
+      console.error('[paste] live typing failed', error);
+      return 'stopped';
+    }
+  }
+
+  private async runLive(text: string, fresh: boolean): Promise<LiveOutcome> {
+    const { store } = this.deps;
+    // a paste owns the wire or is about to
+    if (this.pending || this.isBusy() || this.deps.lock.isLocked()) return 'stopped';
+    if (store.get(serialStateAtom) !== 'connected') return 'nothing';
+
+    let steps: ProgramStep[];
+    let pacing: Pacing;
+    this.pending = true;
+    try {
+      const settings = normalisePasteSettings(store.get(pasteSettingsAtom), this.deps.hostOS);
+      const layout = store.get(targetLayoutAtom);
+      const targetOs = store.get(targetOsAtom);
+      const resolved = resolveUnicodeMethod(settings.unicodeMethod, targetOs);
+      const plan = planPaste(text, {
+        layout,
+        newline: settings.newline,
+        normalizePunct: settings.normalizePunct,
+        stripTrailingNewline: false,
+        imePreKey: resolveImePreKey(settings.imePreKey, targetOs),
+        method: resolved === 'bridge' ? 'skip' : resolved,
+        maxChars: PASTE_HARD_LIMIT
+      });
+      // never the case: without the bridge every plan is a list of strokes
+      if (plan.kind === 'bridge') return 'nothing';
+
+      const { compiled } = plan;
+      const needsBridge =
+        resolved === 'bridge' && compiled.skipped.some((entry) => entry.reason === 'no-key');
+      if (needsBridge) this.notify('liveNeedsMethod');
+      if (compiled.stats.typed === 0) {
+        if (!needsBridge) this.notify('nothingTypeable');
+        return 'nothing';
+      }
+
+      const strokes =
+        !fresh && plan.kind === 'direct' ? withoutPreSettle(compiled.strokes) : compiled.strokes;
+      steps = [{ kind: 'keys', strokes }];
+      if (fresh && settings.fixCapsLock) {
+        steps = [...(await this.capsLockPreflight(layout)), ...steps];
+      }
+      // the lock-state query is asynchronous
+      if (store.get(serialStateAtom) !== 'connected') return 'nothing';
+      pacing = planPacing(plan, settings.speed);
+
+      this.skipped = summarizeSkipped(compiled.skipped);
+      this.method = plan.kind;
+    } finally {
+      this.pending = false;
+    }
+
+    const engine = this.ensureEngine();
+    if (engine.state !== 'idle' || this.deps.lock.isLocked()) return 'stopped';
+    this.explicitCancel = false;
+    const result = await engine.runProgram(steps, pacing, { hostKeysStop: false, owner: 'live' });
+    return result.reason === 'completed' && result.stopDropped === undefined ? 'typed' : 'stopped';
   }
 
   /** Stops the current run; 'cancelled' marks a user request (shown as such even after a key/mouse interrupt). */

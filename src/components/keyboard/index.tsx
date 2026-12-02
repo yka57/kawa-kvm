@@ -11,7 +11,7 @@ import {
   keyTraceAtom
 } from '@/jotai/keyboard';
 import { pasteSettingsAtom } from '@/jotai/paste';
-import { targetOsAtom } from '@/jotai/target';
+import { targetLayoutAtom, targetOsAtom } from '@/jotai/target';
 import { getOperatingSystem } from '@/libs/browser';
 import { device } from '@/libs/device';
 import { KeyboardDriver, type TraceEntry } from '@/libs/keyboard/driver';
@@ -23,10 +23,13 @@ import {
   type HostMods,
   type RemapContext
 } from '@/libs/keyboard/remap-config';
+import { readTextKeyDown, TextKeyPressReader, VK_PACKET } from '@/libs/keyboard/text-keys';
 import { isPasteHotkeyUsable, normalisePasteSettings } from '@/libs/paste/settings';
+import { layoutKeyCode } from '@/libs/paste/text-to-keys';
 import { isInterruptingKeyDown } from '@/libs/paste/typing-engine';
 
 import { setKeyboardDriver } from './driver-registry';
+import { liveInput } from './live-queue';
 
 // The driver reports 'ime-composing' on every keydown with key === 'Process';
 // the hint is shown at most once per interval.
@@ -49,6 +52,7 @@ export const Keyboard = () => {
   const isKeyTestOpen = useAtomValue(isKeyTestOpenAtom);
   const remapConfig = useAtomValue(keyboardRemapAtom);
   const targetOs = useAtomValue(targetOsAtom);
+  const targetLayout = useAtomValue(targetLayoutAtom);
   const pasteSettings = useAtomValue(pasteSettingsAtom);
   const setKeyTrace = useSetAtom(keyTraceAtom);
 
@@ -74,6 +78,13 @@ export const Keyboard = () => {
   useEffect(() => {
     contextRef.current = context;
   }, [context]);
+
+  // The layout a chord's character is looked up in (a character that arrives
+  // while Ctrl, Alt or Win is held is sent as its key).
+  const layoutRef = useRef(targetLayout);
+  useEffect(() => {
+    layoutRef.current = targetLayout;
+  }, [targetLayout]);
 
   const isComposing = useRef(false);
   const lastImeHintAt = useRef(0);
@@ -125,6 +136,16 @@ export const Keyboard = () => {
     });
   }
 
+  // Characters that arrive without a physical key (a phone's on-screen keyboard
+  // behind a remote desktop client) are typed like a small paste; the keys
+  // that arrive meanwhile wait in the same queue (./live-queue).
+  const pressReaderRef = useRef(new TextKeyPressReader());
+  // What to do with the next keypress. Every other keydown is cancelled, so the
+  // only keypress that can arrive belongs to a character whose keydown could
+  // not give it ('read'); during a paste run that character is swallowed
+  // like a key ('swallow').
+  const nextPress = useRef<'none' | 'read' | 'swallow'>('none');
+
   // Expose the driver to the release-all row and the paste controller.
   useEffect(() => {
     setKeyboardDriver(driverRef.current);
@@ -142,6 +163,8 @@ export const Keyboard = () => {
 
     return hidLock.onChange((owner) => {
       driverRef.current?.setMuted(owner !== null);
+      // a paste may leave the target IME in any state
+      if (owner === 'paste') liveInput.noteOtherInput();
     });
   }, []);
 
@@ -161,11 +184,30 @@ export const Keyboard = () => {
     }
 
     document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('keypress', handleKeyPress);
     document.addEventListener('keyup', handleKeyUp);
     document.addEventListener('compositionstart', handleCompositionStart);
     document.addEventListener('compositionend', handleCompositionEnd);
     window.addEventListener('blur', handleBlur);
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pointerdown', handlePointerDown, { capture: true, passive: true });
+
+    /** A paste (not the live queue) owns the wire or is still sending its final report. */
+    function isPasteRunning(): boolean {
+      return !liveInput.isBusy() && (hidLock.isLocked() || pasteController.isBusy());
+    }
+
+    /** A character without a physical key, as text or (with Ctrl, Alt or Win held) as a key. */
+    function handleText(char: string, mods: HostMods): void {
+      if (driverRef.current?.isDryRun()) return;
+
+      if (mods.ctrl || mods.alt || mods.meta) {
+        const code = layoutKeyCode(layoutRef.current, char);
+        if (code) liveInput.tap(code, char, mods);
+        return;
+      }
+      liveInput.text(char);
+    }
 
     // Key down event
     function handleKeyDown(event: KeyboardEvent): void {
@@ -174,11 +216,50 @@ export const Keyboard = () => {
       // Skip during IME composition
       if (isComposing.current || event.isComposing) return;
 
+      // A character without a physical key (libs/keyboard/text-keys). During a
+      // paste run it counts as a key: the engine's own listener stopped the
+      // run already, the character is swallowed.
+      const text = readTextKeyDown(event);
+      if (text) {
+        const swallowed = isPasteRunning();
+        if (
+          swallowed &&
+          isInterruptingKeyDown({ code: '', repeat: false, target: event.target }, isInsideOwnUi)
+        ) {
+          hidLock.interrupt();
+        }
+        if (text.kind === 'pending') {
+          // not cancelled: the keypress brings the character
+          nextPress.current = swallowed ? 'swallow' : 'read';
+          return;
+        }
+        nextPress.current = 'none';
+        event.preventDefault();
+        event.stopPropagation();
+        if (!swallowed) handleText(text.char, modsOf(event));
+        return;
+      }
+
+      nextPress.current = 'none';
       event.preventDefault();
       event.stopPropagation();
 
       const code = normalizeKeyCode(event, os);
       if (!code) {
+        return;
+      }
+
+      // text of the live queue is still on its way to the target: this key follows it
+      if (
+        liveInput.key({
+          type: 'keydown',
+          code,
+          key: event.key,
+          repeat: event.repeat,
+          timeStamp: event.timeStamp,
+          mods: modsOf(event)
+        })
+      ) {
         return;
       }
 
@@ -212,6 +293,32 @@ export const Keyboard = () => {
       });
     }
 
+    // The character of a keydown that could not give it: a surrogate half, or
+    // a control character that stands for a key (Enter, Tab, Delete).
+    function handleKeyPress(event: KeyboardEvent): void {
+      if (!isKeyboardEnabled) return;
+      if (isComposing.current || event.isComposing) return;
+
+      const expected = nextPress.current;
+      nextPress.current = 'none';
+      if (expected === 'none') return;
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      if (expected === 'swallow') {
+        pressReaderRef.current.reset();
+        return;
+      }
+      const read = pressReaderRef.current.read(event.charCode);
+      if (!read) return;
+      if (read.kind === 'char') {
+        handleText(read.char, modsOf(event));
+      } else if (!driverRef.current?.isDryRun()) {
+        liveInput.tap(read.code, read.code, modsOf(event));
+      }
+    }
+
     // Key up event
     function handleKeyUp(event: KeyboardEvent): void {
       if (!isKeyboardEnabled) return;
@@ -221,17 +328,24 @@ export const Keyboard = () => {
       event.preventDefault();
       event.stopPropagation();
 
+      // the release of a character without a physical key: nothing was pressed for it
+      if (event.keyCode === VK_PACKET) return;
+
       const code = normalizeKeyCode(event, os);
       if (!code) {
         return;
       }
 
-      driverRef.current?.dispatch({
-        type: 'keyup',
+      const keyup = {
+        type: 'keyup' as const,
         code,
         timeStamp: event.timeStamp,
         mods: modsOf(event)
-      });
+      };
+      // behind the text and the keys the live queue still holds
+      if (liveInput.key(keyup)) return;
+
+      driverRef.current?.dispatch(keyup);
     }
 
     // Composition start event
@@ -244,26 +358,44 @@ export const Keyboard = () => {
       isComposing.current = false;
     }
 
+    // Whatever is still queued would be replayed without its key releases. A
+    // text already being typed goes on; what arrives later queues behind it.
+    function dropLiveInput(): void {
+      liveInput.clear();
+      pressReaderRef.current.reset();
+      nextPress.current = 'none';
+    }
+
     // Release all keys when window loses focus
     function handleBlur(): void {
+      dropLiveInput();
       driverRef.current?.releaseAll();
     }
 
     // Release all keys before window closes
     function handleVisibilityChange(): void {
       if (document.hidden) {
+        dropLiveInput();
         driverRef.current?.releaseAll();
       }
     }
 
+    // A click may move the focus on the target: the next live text starts over
+    function handlePointerDown(): void {
+      liveInput.noteOtherInput();
+    }
+
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('keypress', handleKeyPress);
       document.removeEventListener('keyup', handleKeyUp);
       document.removeEventListener('compositionstart', handleCompositionStart);
       document.removeEventListener('compositionend', handleCompositionEnd);
       window.removeEventListener('blur', handleBlur);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pointerdown', handlePointerDown, true);
 
+      dropLiveInput();
       driverRef.current?.releaseAll();
     };
   }, [isKeyboardEnabled]);

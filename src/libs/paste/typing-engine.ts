@@ -1,5 +1,5 @@
 import type { Clock, TimerHandle } from '@/libs/clock';
-import type { HidInterruptReason, HidLock } from '@/libs/keyboard/hid-lock';
+import type { HidInterruptReason, HidLock, HidOwner } from '@/libs/keyboard/hid-lock';
 import { isModifier } from '@/libs/keyboard/keymap';
 import type { CompileResult, KeyStroke } from '@/libs/paste/types';
 
@@ -119,6 +119,20 @@ export interface EngineResult {
   stopDropped?: StopReason;
 }
 
+export interface RunOptions {
+  /**
+   * False: a host keydown does not stop this run, neither through the engine's
+   * own listener nor through the HID lock's keydown interrupt. For text the
+   * host delivers as characters (see libs/keyboard/live-input): the keys that
+   * arrive meanwhile belong behind the text, and whoever started the run
+   * queues them. A click, a hidden tab, a serial error and cancel() still stop
+   * it. Default true.
+   */
+  hostKeysStop?: boolean;
+  /** The name the HID lock is held under for this run (default 'paste'). */
+  owner?: HidOwner;
+}
+
 export const ZERO_REPORT: readonly number[] = [0, 0, 0, 0, 0, 0, 0, 0];
 export const DEFAULT_WRITE_TIMEOUT_MS = 1000;
 export const DEFAULT_WATCHDOG_MS = 3000;
@@ -126,7 +140,7 @@ export const DEFAULT_WAIT_INTERVAL_MS = 100;
 
 const PROGRESS_MIN_INTERVAL_MS = 50;
 const PROGRESS_EVERY_STROKES = 10;
-const OWNER = 'paste';
+const DEFAULT_OWNER: HidOwner = 'paste';
 
 /**
  * Stops an atomic group may hold back (spec v2 §14.6): input that never
@@ -259,6 +273,10 @@ export class TypingEngine {
   private groupOpen = false;
   /** First cancel reason received while a group was open; applied when it closes. */
   private deferredReason: StopReason | null = null;
+  /** RunOptions.hostKeysStop of the run in progress. */
+  private hostKeysStop = true;
+  /** RunOptions.owner of the run in progress. */
+  private owner: HidOwner = DEFAULT_OWNER;
   private readonly writeTimeoutMs: number;
   private readonly watchdogMs: number;
 
@@ -294,7 +312,7 @@ export class TypingEngine {
     }
     this.stopReason = reason;
     this._state = 'stopping';
-    this.deps.lock.release(OWNER);
+    this.deps.lock.release(this.owner);
     const wake = this.wake;
     this.wake = null;
     wake?.();
@@ -311,13 +329,20 @@ export class TypingEngine {
    * touching the wire when a run is in progress or somebody else holds the
    * lock.
    */
-  async runProgram(steps: ProgramStep[], pacing: Pacing): Promise<EngineResult> {
+  async runProgram(
+    steps: ProgramStep[],
+    pacing: Pacing,
+    options: RunOptions = {}
+  ): Promise<EngineResult> {
     const total = countStrokes(steps);
-    if (this._state !== 'idle' || !this.deps.lock.acquire(OWNER)) {
+    const owner = options.owner ?? DEFAULT_OWNER;
+    if (this._state !== 'idle' || !this.deps.lock.acquire(owner)) {
       return { reason: 'lock-busy', typedStrokes: 0, totalStrokes: total };
     }
     this._state = 'running';
     this.stopReason = null;
+    this.owner = owner;
+    this.hostKeysStop = options.hostKeysStop !== false;
 
     const { clock, lock } = this.deps;
     const run: RunContext = {
@@ -362,7 +387,7 @@ export class TypingEngine {
       this.clearWatchdog();
       removeInterrupts();
       removeLockHandler();
-      if (lock.owner === OWNER) lock.release(OWNER);
+      if (lock.owner === owner) lock.release(owner);
     }
 
     const reason = this.stopReason ?? 'completed';
@@ -555,19 +580,25 @@ export class TypingEngine {
   }
 
   private onLockInterrupt(reason: HidInterruptReason): void {
-    this.cancel(reason === 'keydown' ? 'key-interrupt' : 'serial-error');
+    if (reason === 'keydown') {
+      if (this.hostKeysStop) this.cancel('key-interrupt');
+      return;
+    }
+    this.cancel('serial-error');
   }
 
   /**
-   * Host activity that stops a run: a keydown passing isInterruptingKeyDown,
-   * a pointerdown/mousedown/touchstart outside our UI (pointerdown as well,
-   * so a mouse component cancelling it cannot hide the click), the tab being
+   * Host activity that stops a run: a keydown passing isInterruptingKeyDown
+   * (not in a run started with hostKeysStop: false), a
+   * pointerdown/mousedown/touchstart outside our UI (pointerdown as well, so a
+   * mouse component cancelling it cannot hide the click), the tab being
    * hidden or unloaded.
    */
   private installInterrupts(): () => void {
     const { interruptTarget, isInsideOwnUi } = this.deps;
 
     const onKeyDown = (event: Event): void => {
+      if (!this.hostKeysStop) return;
       const key = event as KeyboardEvent;
       const code = typeof key.code === 'string' ? key.code : '';
       const repeat = key.repeat === true;

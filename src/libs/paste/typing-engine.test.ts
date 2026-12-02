@@ -1377,3 +1377,97 @@ describe('TypingEngine atomic groups', () => {
     expect((await again).reason).toBe('cancelled');
   });
 });
+
+describe('TypingEngine: a run host keys do not stop (hostKeysStop: false)', () => {
+  const steps = (): ProgramStep[] => [{ kind: 'keys', strokes: compile('ab').strokes }];
+
+  it('ignores host keydowns, the one without a code included, and the lock keydown interrupt', async () => {
+    const t = setup();
+    const result = t.engine.runProgram(steps(), PACING.normal, { hostKeysStop: false });
+    await flushMicrotasks();
+    t.target.dispatchEvent(keydown('KeyQ'));
+    t.target.dispatchEvent(keydown('Escape'));
+    // a character without a physical key (code "")
+    t.target.dispatchEvent(keydown(''));
+    t.lock.interrupt('keydown');
+    await t.clock.advanceAsync(200);
+
+    expect(await result).toEqual({ reason: 'completed', typedStrokes: 2, totalStrokes: 2 });
+    expect(t.sink.reports).toEqual([ZERO, KEY_A, ZERO, KEY_B, ZERO, ZERO]);
+  });
+
+  it('still stops on a click, on cancel() and on a serial error', async () => {
+    let t = setup();
+    let result = t.engine.runProgram(steps(), PACING.normal, { hostKeysStop: false });
+    await flushMicrotasks();
+    t.target.dispatchEvent(new Event('pointerdown'));
+    await t.clock.advanceAsync(200);
+    expect((await result).reason).toBe('mouse-interrupt');
+
+    t = setup();
+    result = t.engine.runProgram(steps(), PACING.normal, { hostKeysStop: false });
+    await flushMicrotasks();
+    t.engine.cancel();
+    await t.clock.advanceAsync(200);
+    expect((await result).reason).toBe('cancelled');
+
+    t = setup();
+    result = t.engine.runProgram(steps(), PACING.normal, { hostKeysStop: false });
+    await flushMicrotasks();
+    t.lock.interrupt('serial-error');
+    await t.clock.advanceAsync(200);
+    expect((await result).reason).toBe('serial-error');
+  });
+
+  it("holds the HID lock under the run's owner name ('paste' unless told otherwise) and frees it at the end and on cancel", async () => {
+    const t = setup();
+    const owners: Array<string | null> = [];
+    t.lock.onChange((owner) => owners.push(owner));
+
+    const live = t.engine.runProgram(steps(), PACING.normal, {
+      hostKeysStop: false,
+      owner: 'live'
+    });
+    await flushMicrotasks();
+    expect(t.lock.owner).toBe('live');
+    await t.clock.advanceAsync(200);
+    expect((await live).reason).toBe('completed');
+    expect(t.lock.isLocked()).toBe(false);
+
+    const cancelled = t.engine.runProgram(steps(), PACING.normal, { owner: 'live' });
+    await flushMicrotasks();
+    t.engine.cancel();
+    // released at once, under the same name
+    expect(t.lock.isLocked()).toBe(false);
+    await t.clock.advanceAsync(200);
+    expect((await cancelled).reason).toBe('cancelled');
+
+    const paste = t.engine.runProgram(steps(), PACING.normal);
+    await flushMicrotasks();
+    expect(t.lock.owner).toBe('paste');
+    await t.clock.advanceAsync(200);
+    await paste;
+    expect(owners).toEqual(['live', null, 'live', null, 'paste', null]);
+  });
+
+  it('the option lasts for one run: the next run stops on a host key again', async () => {
+    const t = setup();
+    const live = t.engine.runProgram(steps(), PACING.normal, { hostKeysStop: false });
+    await flushMicrotasks();
+    await t.clock.advanceAsync(200);
+    expect((await live).reason).toBe('completed');
+
+    const paste = t.engine.runProgram(steps(), PACING.normal);
+    await flushMicrotasks();
+    t.target.dispatchEvent(keydown('KeyQ'));
+    await t.clock.advanceAsync(200);
+    expect((await paste).reason).toBe('key-interrupt');
+
+    // a character without a physical key stops a paste like any key
+    const again = t.engine.runProgram(steps(), PACING.normal);
+    await flushMicrotasks();
+    t.target.dispatchEvent(keydown(''));
+    await t.clock.advanceAsync(200);
+    expect((await again).reason).toBe('key-interrupt');
+  });
+});

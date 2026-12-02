@@ -8,7 +8,8 @@ import type {
   KeyStroke,
   LayoutTable,
   NewlineMode,
-  SkippedChar
+  SkippedChar,
+  TargetLayout
 } from '@/libs/paste/types';
 
 /** Graphemes beyond this count are reported as skipped with reason 'limit'. */
@@ -58,6 +59,18 @@ export function tableStroke(table: LayoutTable, grapheme: string, src: number): 
   const key = combo ? KeycodeMap[combo.key] : undefined;
   if (!combo || key === undefined) return null;
   return { mod: combo.shift ? ModifierBits.LeftShift : 0, key, src, tag: 'char' };
+}
+
+/**
+ * The key (a KeyboardEvent.code name) that types the character on the target
+ * layout, Shift aside; null when the layout has none. For a character that
+ * arrives while Ctrl, Alt or Win is held: the chord needs the key, not the
+ * character.
+ */
+export function layoutKeyCode(layout: TargetLayout, char: string): string | null {
+  const table = getTable(layout);
+  const combo = Object.prototype.hasOwnProperty.call(table, char) ? table[char] : undefined;
+  return combo && KeycodeMap[combo.key] !== undefined ? combo.key : null;
 }
 
 /** The stroke that turns the target IME off before typing; null for 'none'. */

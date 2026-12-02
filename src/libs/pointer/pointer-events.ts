@@ -68,6 +68,8 @@ export function clampWheelNotches(notches: number): number {
  * to stay still for the browser bridge: wheel reports (a trackpad's momentum
  * tail included) and pure moves are dropped. Button presses still go through
  * (a press stops the run) and so do releases, which must never be lost.
+ * `hidLocked` is "a PASTE holds the lock": text typed live (owner 'live')
+ * never uses the bridge and leaves the pointer alone.
  */
 export function dropWhileHidLocked(event: { type: string }, hidLocked: boolean): boolean {
   return hidLocked && (event.type === 'move' || event.type === 'wheel');

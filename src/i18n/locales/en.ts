@@ -223,6 +223,8 @@ const en = {
       empty: 'The clipboard has no text.',
       notConnected: 'Serial is not connected',
       noVideo: 'The video is not showing, so typing via the browser is unavailable',
+      liveNeedsMethod:
+        'Characters without a key (Japanese, for example) arrived, but the current setting cannot type them directly. In the paste settings, choose "IME code input" or another direct method for "Japanese and other non-ASCII".',
       capsHint: 'When the device reports it, the target Caps Lock is turned off before typing.',
       capsOffHint: 'If the target has Caps Lock on, letters are inverted.'
     },

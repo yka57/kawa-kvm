@@ -50,6 +50,7 @@ describe('formatTraceEvent', () => {
       'timer · KeyC'
     );
     expect(formatTraceEvent(trace({ type: 'release-all' }))).toBe('release-all');
+    expect(formatTraceEvent(trace({ type: 'release-keys' }))).toBe('release-keys');
   });
 });
 

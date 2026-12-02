@@ -192,6 +192,65 @@ because it needs the Japanese Microsoft IME as the target's active input method.
   skin tones) are broken by Notepad itself. For chat apps where Enter sends (Teams), set _Newline_
   to Shift+Enter.
 
+## Typing from a phone or tablet (characters that arrive without a key)
+
+A remote desktop client on a phone or tablet (Microsoft's Windows App for iOS or Android, for
+example) does not send what its on-screen keyboard produces as keys: it sends characters.
+Windows hands such a character to the browser without a physical key (`KeyboardEvent.code` is
+empty), and upstream drops it: nothing is typed on the target. This fork types it.
+
+- **Text:** a character without a key is typed on the target like a small paste, with the paste
+  settings (target layout, speed, IME pre-key, _Japanese and other non-ASCII_). Characters that
+  arrive together (a word the phone's input method committed) are typed as one text. ASCII needs
+  no setting. Japanese needs a method that opens no window: _IME code input_ on a Windows target
+  (the section above), Ctrl+Shift+U on Linux. The browser bridge is never used for this: with the
+  automatic method on a Windows target, the characters without a key are skipped and a notice
+  names the setting to change.
+- **Order:** keys that arrive while a text is still being typed wait for it and are then sent in
+  the order they arrived: the Enter after a sentence, the Backspaces a phone keyboard sends before
+  it replaces a word. Unlike a key pressed during a paste, they do not stop the text. A key that
+  is still held when a text starts (Backspace overlapping the next letter on a hardware keyboard)
+  is released first and is not pressed again after the text; modifiers stay held.
+- **Chords:** a character that arrives while Ctrl, Alt or Win is held is sent as its key with the
+  held modifiers (Ctrl + `c` is Ctrl+C on the target). Line feed, Tab and Delete sent as
+  characters press Enter, Tab and Delete.
+- **Target IME:** on a Windows target every text starts with the IME-off key, as a paste does:
+  what the phone produced arrives as it is, and the target's own IME is not used for it. A text
+  that follows another within 5 seconds, with no key and no click in between, skips the Caps Lock
+  query and, when it needs no code input, the 150 ms pause after the IME-off key.
+- **Stopping:** a click on the page stops the text being typed and drops what is queued behind
+  it. A text that takes longer than 0.7 s shows the progress pill with its Cancel button.
+  Unlike during a paste, pointer movement and the wheel are still sent while a text is being
+  typed.
+- While the dictation bar or a dialog of this page has the focus, the characters go into it, as
+  before. Nothing changes for keys that arrive with a physical key.
+
+Measured on 2026-12-01 in a virtual machine (Windows 11, Edge 158), with characters injected by
+`SendInput` and `KEYEVENTF_UNICODE`, the Win32 form of a character without a key:
+
+- The page gets a keydown with `code` "", `keyCode` 231 and the character in `key`. Each half of
+  an emoji has an empty `key` and comes with the keypress instead. A burst of nine characters
+  produced no keyup at all.
+- This app, run in that browser with a fake serial port, sent the expected reports in all twelve
+  cases tried: single ASCII characters, a burst of kanji, a character followed at once by Enter,
+  text / two Backspaces / text, Ctrl + `c`, an emoji, line feed and Tab, a mixed sentence without
+  key releases, 23 characters at 120 ms and at 40 ms each (complete and in order), Backspace
+  still held when the next character arrives (sent once), and a key with a scan code (forwarded
+  as before).
+- On the target side, a key pressed 40 ms after the IME-off key arrived in 30 of 30 runs when
+  the IME was off already, and was lost in 1 of 30 when the IME was on: hence the pause before a
+  text that does not follow another.
+
+**Not measured:** a phone, and Microsoft's client itself. What the client sends is taken from
+Microsoft's documentation and from user reports: the iOS client sends typed characters as
+characters, from a hardware keyboard too, and documents no switch for it; Enter, Backspace, Tab,
+the arrows and Ctrl shortcuts arrive as keys; the Android client has _Use scancode input when
+available_ (settings, General). How the clients send text the phone's input method has not
+committed yet is not documented, and dictation from the iOS keyboard into a remote session is
+reported broken since iOS 16.2. CR, Backspace or Esc sent as characters (not as keys) cannot be
+recognised: the browser reports them without a value. `docs/TESTING.ja.md` has the rows to check
+with a real phone (6b-1 to 6b-8).
+
 ## Run it on the Mac
 
 **Easiest: open the hosted build.** Every push to `main` is built by GitHub Actions
@@ -277,6 +336,9 @@ lock-state query are not.
   Keyboard → ⌘ key mapping to get upstream's keyboard bytes exactly; it is also inactive while the
   Target OS is set to macOS. While it is active and serial is connected, closing or reloading the
   tab asks for confirmation (⌘W / ⌘Q are Chrome-reserved and would end the session silently).
+- Characters that reach the page without a physical key (the on-screen keyboard of a remote
+  desktop client on a phone) are typed on the target; upstream dropped them. See _Typing from a
+  phone or tablet_.
 - Scrolling is proportional (pixel accumulator with a first-notch kick) instead of one notch per
   wheel event: a short two-finger nudge is one notch, a flick a short proportional tail.
 - Absolute mode uses pointer events with pointer capture: a drag released outside the video

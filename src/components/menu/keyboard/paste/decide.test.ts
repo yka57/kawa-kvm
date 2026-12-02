@@ -33,6 +33,7 @@ import {
   MAX_SKIPPED_SHOWN,
   phaseKey,
   PILL_ETA_THRESHOLD_MS,
+  pointerDownLeavesBar,
   queueMayContinue,
   reasonKey,
   showPill,
@@ -49,6 +50,32 @@ function namedError(name: string, message: string): Error {
   error.name = name;
   return error;
 }
+
+describe('pointerDownLeavesBar', () => {
+  // identity is all that counts: stand-ins for DOM elements
+  const field = { is: 'the textarea of the dictation bar' };
+  const selectInput = { is: 'the input of a Select in the settings dialog' };
+
+  it('a pointerdown outside the own UI takes the focus from the bar field', () => {
+    expect(pointerDownLeavesBar(false, field, field)).toBe(true);
+  });
+
+  it('a pointerdown inside the own UI leaves it there', () => {
+    expect(pointerDownLeavesBar(true, field, field)).toBe(false);
+  });
+
+  it('leaves every other focused element alone', () => {
+    // Measured: the list of a Select is rendered outside the dialog; blurring its
+    // input on pointerdown closed the list before a touch could pick an option.
+    expect(pointerDownLeavesBar(false, selectInput, field)).toBe(false);
+    expect(pointerDownLeavesBar(false, null, field)).toBe(false);
+  });
+
+  it('does nothing without a field', () => {
+    expect(pointerDownLeavesBar(false, null, null)).toBe(false);
+    expect(pointerDownLeavesBar(false, undefined, undefined)).toBe(false);
+  });
+});
 
 describe('decideStart', () => {
   it('refuses when serial is not connected, whatever the text', () => {

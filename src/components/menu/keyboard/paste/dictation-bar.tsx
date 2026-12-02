@@ -11,8 +11,8 @@ import { isKeyboardEnableAtom, isKeyboardOpenAtom } from '@/jotai/keyboard.ts';
 import { dictationBarAtom, pasteRunAtom } from '@/jotai/paste.ts';
 import * as storage from '@/libs/storage';
 
-import { pasteController } from './controller.ts';
-import { queueMayContinue } from './decide.ts';
+import { isInsideOwnUi, pasteController } from './controller.ts';
+import { pointerDownLeavesBar, queueMayContinue } from './decide.ts';
 import { DictationQueue } from './dictation-queue.ts';
 
 /** Dictation keeps revising its last words: send only after this long without a change. */
@@ -124,6 +124,27 @@ export const DictationBar = () => {
     }
   }, [isShown, setIsKeyboardEnable]);
 
+  // A click outside the bar hands the keyboard back to the target. The video
+  // cancels its mousedown (no browser default, so no focus change): without
+  // this the field would keep the focus and only Esc would give it up. Only
+  // the bar's own field is blurred (see pointerDownLeavesBar).
+  useEffect(() => {
+    if (!isShown) return;
+
+    function handlePointerDown(event: PointerEvent): void {
+      const field = inputRef.current?.resizableTextArea?.textArea;
+      if (pointerDownLeavesBar(isInsideOwnUi(event.target), document.activeElement, field)) {
+        field?.blur();
+      }
+    }
+
+    window.addEventListener('pointerdown', handlePointerDown, true);
+
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown, true);
+    };
+  }, [isShown]);
+
   function update(patch: Partial<storage.DictationBarState>): void {
     const next = { ...bar, ...patch };
     setBar(next);
@@ -164,6 +185,9 @@ export const DictationBar = () => {
             e.preventDefault();
             send();
           } else if (e.key === 'Escape') {
+            // The blur mounts the keyboard capture again within this very
+            // event: without the stop, this Esc would go on to the target.
+            e.stopPropagation();
             e.currentTarget.blur();
           }
         }}

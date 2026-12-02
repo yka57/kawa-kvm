@@ -16,7 +16,7 @@ export function formatMods(mods: KeyTrace['ev']['mods']): string {
   return flags.length > 0 ? flags.join('') : NONE;
 }
 
-/** `type · code · key · repeat · mods` for keydown/keyup, shorter for timer / release-all. */
+/** `type · code · key · repeat · mods` for keydown/keyup, shorter for timer / release-keys / release-all. */
 export function formatTraceEvent(trace: KeyTrace): string {
   const ev = trace.ev;
   switch (ev.type) {
@@ -31,6 +31,8 @@ export function formatTraceEvent(trace: KeyTrace): string {
       return ['keyup', ev.code ?? '', formatMods(ev.mods)].join(' · ');
     case 'timer':
       return ['timer', ev.code ?? ''].join(' · ');
+    case 'release-keys':
+      return 'release-keys';
     default:
       return 'release-all';
   }

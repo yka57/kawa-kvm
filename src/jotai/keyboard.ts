@@ -29,7 +29,7 @@ export interface KeyTraceMods {
 // Shape of the host event part of a trace; structurally compatible with the
 // keyboard state machine's HostKeyEvent so traces can be stored as-is.
 export interface KeyTraceEvent {
-  type: 'keydown' | 'keyup' | 'timer' | 'release-all';
+  type: 'keydown' | 'keyup' | 'timer' | 'release-all' | 'release-keys';
   code?: string;
   key?: string;
   repeat?: boolean;

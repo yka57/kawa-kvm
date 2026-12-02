@@ -240,6 +240,36 @@ describe('KeyboardDriver', () => {
     expect(h.sink.reports).toHaveLength(3);
   });
 
+  it('releaseKeys sends one report without the keys, keeps the modifiers; a later keyup sends nothing', async () => {
+    const h = makeHarness({ active: false });
+    h.down('ShiftLeft', { shift: true });
+    h.down('Backspace', { shift: true });
+    h.driver.releaseKeys();
+    await h.driver.whenIdle();
+    expect(h.sink.reports).toEqual([R(0x02), R(0x02, 0x2a), R(0x02)]);
+    expect(h.driver.lastReport()).toEqual(R(0x02));
+
+    h.up('Backspace', { shift: true });
+    await h.driver.whenIdle();
+    expect(h.sink.reports).toHaveLength(3);
+
+    // nothing held: nothing sent
+    h.up('ShiftLeft');
+    h.driver.releaseKeys();
+    await h.driver.whenIdle();
+    expect(h.sink.reports).toEqual([R(0x02), R(0x02, 0x2a), R(0x02), R(0)]);
+  });
+
+  it('releaseKeys while muted only updates the state: the unmute resend has no key in it', async () => {
+    const h = makeHarness({ active: false });
+    h.down('Backspace');
+    h.driver.setMuted(true);
+    h.driver.releaseKeys();
+    h.driver.setMuted(false);
+    await h.driver.whenIdle();
+    expect(h.sink.reports).toEqual([R(0, 0x2a), R(0)]);
+  });
+
   it('forwards host actions and hints; a throwing listener does not break dispatch', async () => {
     const paste: HostAction = {
       id: 'paste-host-clipboard',

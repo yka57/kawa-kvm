@@ -267,7 +267,7 @@ export const Relative = () => {
   // split into int8 reports on the wire; everything else is never dropped.
   // While a paste run holds the HID lock, moves and wheel are dropped (spec v2 §14.7).
   function handleMouseEvent(event: MouseRelativeEvent): void {
-    if (dropWhileHidLocked(event, hidLock.isLocked())) return;
+    if (dropWhileHidLocked(event, hidLock.owner === 'paste')) return;
     const mouse = mouseRef.current;
     const queue = queueRef.current;
     const send = (report: number[]): void => {
