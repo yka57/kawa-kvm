@@ -108,7 +108,7 @@ export const PasteSettingsModal = () => {
       const chord = chordFromKeyEvent(event);
       if (!chord) return;
 
-      update({ hotkey: chord });
+      update({ hotkey: chord, hotkeyChosen: true });
       setIsCapturing(false);
     };
 

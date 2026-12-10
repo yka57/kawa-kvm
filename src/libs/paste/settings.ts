@@ -37,6 +37,8 @@ export interface PasteSettings {
   fixCapsLock: boolean;
   hotkeyEnabled: boolean;
   hotkey: PasteHotkey;
+  /** The user captured `hotkey` in the settings dialog (it is not a default). */
+  hotkeyChosen: boolean;
 }
 
 export const PASTE_SETTINGS_VERSION = 2;
@@ -100,7 +102,8 @@ export function defaultPasteSettings(hostOS: System): PasteSettings {
     bridgeWindow: 'chromium-private',
     fixCapsLock: true,
     hotkeyEnabled: hostOS === 'macOS',
-    hotkey: defaultPasteHotkey(hostOS)
+    hotkey: defaultPasteHotkey(hostOS),
+    hotkeyChosen: false
   };
 }
 
@@ -155,11 +158,15 @@ export function normaliseHotkey(raw: unknown): PasteHotkey | null {
 
 /**
  * The stored chord; off macOS the macOS default (⌘⇧V, stored before other
- * hosts had a hotkey of their own) counts as "not chosen".
+ * hosts had a hotkey of their own) counts as "not chosen", unless the user
+ * captured it in the dialog: through a remote desktop from a Mac, ⌘ arrives
+ * as the Win key, and Win+Shift+V is then exactly what they want.
  */
-function storedHotkey(raw: unknown, hostOS: System): PasteHotkey | null {
+function storedHotkey(raw: unknown, hostOS: System, chosen: boolean): PasteHotkey | null {
   const chord = normaliseHotkey(raw);
-  if (chord && hostOS !== 'macOS' && sameChord(chord, DEFAULT_PASTE_HOTKEY)) return null;
+  if (chord && !chosen && hostOS !== 'macOS' && sameChord(chord, DEFAULT_PASTE_HOTKEY)) {
+    return null;
+  }
   return chord;
 }
 
@@ -195,6 +202,7 @@ export function normalisePasteSettings(raw: unknown, hostOS: System): PasteSetti
     bridgeWindow: pickEnum(raw.bridgeWindow, BRIDGE_WINDOWS, defaults.bridgeWindow),
     fixCapsLock: pickBool(raw.fixCapsLock, defaults.fixCapsLock),
     hotkeyEnabled: pickBool(raw.hotkeyEnabled, legacyHotkeyEnabled),
-    hotkey: storedHotkey(raw.hotkey, hostOS) ?? { ...defaults.hotkey }
+    hotkey: storedHotkey(raw.hotkey, hostOS, raw.hotkeyChosen === true) ?? { ...defaults.hotkey },
+    hotkeyChosen: raw.hotkeyChosen === true
   };
 }

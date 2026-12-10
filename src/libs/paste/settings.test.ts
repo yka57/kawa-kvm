@@ -28,6 +28,7 @@ const KEYS = [
   'unicodeMethod',
   'bridgeWindow',
   'fixCapsLock',
+  'hotkeyChosen',
   'hotkeyEnabled',
   'hotkey'
 ].sort();
@@ -50,7 +51,8 @@ describe('defaultPasteSettings', () => {
         hotkey:
           host === 'macOS'
             ? { code: 'KeyV', meta: true, shift: true }
-            : { code: 'KeyV', ctrl: true, shift: true }
+            : { code: 'KeyV', ctrl: true, shift: true },
+        hotkeyChosen: false
       });
     }
     expect(PASTE_SETTINGS_VERSION).toBe(2);
@@ -101,7 +103,8 @@ describe('normalisePasteSettings', () => {
       bridgeWindow: 'chromium-private',
       fixCapsLock: true,
       hotkeyEnabled: true,
-      hotkey: { code: 'KeyP', ctrl: true, alt: true }
+      hotkey: { code: 'KeyP', ctrl: true, alt: true },
+      hotkeyChosen: false
     });
     expect(Object.keys(result).sort()).toEqual(KEYS);
   });
@@ -160,7 +163,8 @@ describe('normalisePasteSettings', () => {
       bridgeWindow: 'chromium-private',
       fixCapsLock: true,
       hotkeyEnabled: false,
-      hotkey: { code: 'KeyV', meta: true, shift: true }
+      hotkey: { code: 'KeyV', meta: true, shift: true },
+      hotkeyChosen: false
     });
     expect(
       normalisePasteSettings(
@@ -252,7 +256,8 @@ describe('v1 → v2 migration', () => {
       bridgeWindow: 'firefox-private',
       fixCapsLock: false,
       hotkeyEnabled: false,
-      hotkey: { code: 'KeyB', ctrl: true }
+      hotkey: { code: 'KeyB', ctrl: true },
+      hotkeyChosen: false
     };
     expect(normalisePasteSettings(stored, 'Windows')).toEqual(stored);
     for (const unicodeMethod of ['auto', 'bridge', 'ime-code', 'ctrl-shift-u', 'alt-hex', 'skip']) {
@@ -324,6 +329,18 @@ describe('paste hotkey off macOS', () => {
     expect(defaultPasteHotkey('macOS')).toEqual(DEFAULT_PASTE_HOTKEY);
     expect(isPasteHotkeyUsable('macOS', false)).toBe(false);
     expect(isPasteHotkeyUsable('macOS', true)).toBe(true);
+  });
+
+  it('a ⌘⇧V the user captured off macOS (Win+Shift+V through a remote desktop) is kept', () => {
+    const stored = {
+      version: 2,
+      hotkey: { code: 'KeyV', meta: true, shift: true },
+      hotkeyChosen: true
+    };
+    const result = normalisePasteSettings(stored, 'Windows');
+    expect(result.hotkey).toEqual(DEFAULT_PASTE_HOTKEY);
+    expect(result.hotkeyChosen).toBe(true);
+    expect(normalisePasteSettings(result, 'Windows').hotkey).toEqual(DEFAULT_PASTE_HOTKEY);
   });
 
   it('a stored ⌘⇧V (the old default) becomes Ctrl+Shift+V there; a chosen chord is kept', () => {
