@@ -865,6 +865,74 @@ describe('host actions', () => {
     expect(s.run(up('MetaLeft', {}, 800))).toEqual(['-ControlLeft']);
   });
 
+  describe('a Win chord on a Windows host (the host takes the keydown of the letter)', () => {
+    const winPaste: HostAction = {
+      id: 'paste-host-clipboard',
+      chord: { code: 'KeyV', meta: true, shift: true },
+      enabled: true
+    };
+    const HOT = ctxOf(false, {}, [winPaste]);
+
+    it('in a window only the keyup of V arrives: it starts the action, V is never pressed', () => {
+      const s = new Session('Windows', HOT);
+      expect(s.run(down('MetaLeft', { meta: true }, 0))).toEqual(['+MetaLeft']);
+      expect(s.run(down('ShiftLeft', { meta: true, shift: true }, 80))).toEqual(['+ShiftLeft']);
+      expect(s.run(up('KeyV', { meta: true, shift: true }, 220))).toEqual([
+        'host:paste-host-clipboard'
+      ]);
+      expect(s.state.keys.has('KeyV')).toBe(false);
+      expect(s.run(up('ShiftLeft', { meta: true }, 300))).toEqual(['-ShiftLeft']);
+      expect(s.run(up('MetaLeft', {}, 380))).toEqual(['-MetaLeft']);
+    });
+
+    it('in full screen the keydown arrives: the action starts once, the keyup is silent', () => {
+      const s = new Session('Windows', HOT);
+      s.runAll([
+        down('MetaLeft', { meta: true }, 0),
+        down('ShiftLeft', { meta: true, shift: true }, 80)
+      ]);
+      expect(s.run(down('KeyV', { meta: true, shift: true }, 160))).toEqual([
+        'host:paste-host-clipboard'
+      ]);
+      expect(s.run(up('KeyV', { meta: true, shift: true }, 220))).toEqual([]);
+    });
+
+    it('a stray keyup starts nothing: Win not seen going down, other modifiers, a disabled action', () => {
+      const stray = new Session('Windows', HOT);
+      expect(stray.run(up('KeyV', { meta: true, shift: true }, 10))).toEqual([]);
+
+      const noShift = new Session('Windows', HOT);
+      noShift.run(down('MetaLeft', { meta: true }, 0));
+      expect(noShift.run(up('KeyV', { meta: true }, 10))).toEqual([]);
+
+      const off = new Session('Windows', ctxOf(false, {}, [{ ...winPaste, enabled: false }]));
+      off.runAll([
+        down('MetaLeft', { meta: true }, 0),
+        down('ShiftLeft', { meta: true, shift: true }, 5)
+      ]);
+      expect(off.run(up('KeyV', { meta: true, shift: true }, 10))).toEqual([]);
+    });
+
+    it('a chord without Win and a macOS host never start on a keyup', () => {
+      const ctrl = new Session(
+        'Windows',
+        ctxOf(false, {}, [{ ...winPaste, chord: { code: 'KeyV', ctrl: true, shift: true } }])
+      );
+      ctrl.runAll([
+        down('ControlLeft', { ctrl: true }, 0),
+        down('ShiftLeft', { ctrl: true, shift: true }, 5)
+      ]);
+      expect(ctrl.run(up('KeyV', { ctrl: true, shift: true }, 10))).toEqual([]);
+
+      const mac = new Session('macOS', ctxOf(true, {}, [winPaste]));
+      mac.runAll([
+        down('MetaLeft', { meta: true }, 0),
+        down('ShiftLeft', { meta: true, shift: true }, 5)
+      ]);
+      expect(mac.run(up('KeyV', { meta: true, shift: true }, 10))).toEqual([]);
+    });
+  });
+
   it('the consumed entry survives the ⌘-up sweep and a plain repeat after ⌘ is up', () => {
     const s = new Session('macOS', ctxOf(true, {}, [paste]));
     s.runAll([

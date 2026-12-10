@@ -449,6 +449,25 @@ function onKeyUp(
     if (code === 'AltRight') st.altGr.active = false;
   }
 
+  // 3a'. A host action whose keydown the host kept for itself. Windows takes
+  // the letter of a Win chord while the page is not in full screen: measured
+  // with Win+Shift+V in Chrome 158 on Windows 11, the page gets the keydowns
+  // of Win and Shift and the keyup of V, never its keydown. The keyup then
+  // stands for the press. Only for a chord with Win, only off macOS, and only
+  // when this state saw the Win key go down: a stray keyup starts nothing.
+  if (!existing && st.hostOS !== 'macOS' && physicalMods(st).meta) {
+    const action = ctx.hostActions.find(
+      (candidate) =>
+        candidate.enabled &&
+        candidate.chord.meta === true &&
+        matchChord({ code, mods: ev.mods, repeat: false }, candidate.chord)
+    );
+    if (action) {
+      b.post.push({ type: 'host-action', id: action.id });
+      return;
+    }
+  }
+
   // 3b. modifier resync (retires synthetic entries of the released logical)
   resync(st, ctx, ev.mods, code, false, now, b);
 

@@ -192,6 +192,11 @@ export const Keyboard = () => {
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('pointerdown', handlePointerDown, { capture: true, passive: true });
 
+    // Keys whose keydown was swallowed during a paste run and never reached
+    // the driver: their keyup must not reach it either (a keyup without a
+    // keydown can stand for the press of a host hotkey, see remap step 3a').
+    const swallowedDowns = new Set<string>();
+
     /** A paste (not the live queue) owns the wire or is still sending its final report. */
     function isPasteRunning(): boolean {
       return !liveInput.isBusy() && (hidLock.isLocked() || pasteController.isBusy());
@@ -280,6 +285,7 @@ export const Keyboard = () => {
         );
         // the paste hotkey pressed again during a run is an explicit cancel
         if (isPasteHotkey && contextRef.current.active) pasteController.cancel();
+        swallowedDowns.add(code);
         return;
       }
 
@@ -335,6 +341,8 @@ export const Keyboard = () => {
       if (!code) {
         return;
       }
+
+      if (swallowedDowns.delete(code)) return;
 
       const keyup = {
         type: 'keyup' as const,
